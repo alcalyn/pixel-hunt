@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pixel Matrix</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; background: #111; overflow: hidden; }
+    body { display: flex; align-items: center; justify-content: center; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+  <script src="https://cdn.jsdelivr.net/npm/pixi.js@7/dist/pixi.min.js"></script>
+  <script>
+    // ─── Config ──────────────────────────────────────────────────────────────
+    const GRID_W       = 60;
+    const GRID_H       = 60;
+    const BG_COLOR     = 0x111111;
+    const DEFAULT_COLOR = 0x1a1a2e;
+
+    // Texture is drawn at this base radius; sprites are scaled to fit.
+    const TEX_RADIUS = 8;
+    const DOT_FILL   = 0.72;  // dot diameter = cell * DOT_FILL  (tweak for gap)
+
+    // ─── Layout helpers ───────────────────────────────────────────────────────
+    function squareSize() {
+      return Math.min(window.innerWidth, window.innerHeight);
+    }
+    function cellSize(size) { return size / Math.max(GRID_W, GRID_H); }
+    function dotScale(cell)  { return (cell * DOT_FILL * 0.5) / TEX_RADIUS; }
+
+    // ─── PixiJS app ───────────────────────────────────────────────────────────
+    let size = squareSize();
+
+    const app = new PIXI.Application({
+      width:           size,
+      height:          size,
+      backgroundColor: BG_COLOR,
+      antialias:       true,
+      resolution:      window.devicePixelRatio || 1,
+      autoDensity:     true,
+    });
+    document.body.appendChild(app.view);
+
+    // ─── Shared dot texture (white circle, tinted per-sprite) ─────────────────
+    const dotGfx = new PIXI.Graphics();
+    dotGfx.beginFill(0xffffff);
+    dotGfx.drawCircle(0, 0, TEX_RADIUS);
+    dotGfx.endFill();
+    const dotTexture = app.renderer.generateTexture(dotGfx);
+
+    // Regular Container — batch renderer handles 10 k sprites fine,
+    // and we need full transform support for resize scaling.
+    const container = new PIXI.Container();
+    app.stage.addChild(container);
+
+    // ─── Build sprite grid ────────────────────────────────────────────────────
+    const sprites = [];   // sprites[y][x]
+
+    function spritePos(i, cell) { return i * cell + cell / 2; }
+
+    let currentCell = cellSize(size);
+
+    for (let y = 0; y < GRID_H; y++) {
+      sprites[y] = [];
+      for (let x = 0; x < GRID_W; x++) {
+        const s = new PIXI.Sprite(dotTexture);
+        s.anchor.set(0.5);
+        s.x     = spritePos(x, currentCell);
+        s.y     = spritePos(y, currentCell);
+        s.scale.set(dotScale(currentCell));
+        s.tint  = DEFAULT_COLOR;
+        container.addChild(s);
+        sprites[y][x] = s;
+      }
+    }
+
+    // ─── Public API ──────────────────────────────────────────────────────────
+    function setPixel(x, y, color) {
+      if (x < 0 || x >= GRID_W || y < 0 || y >= GRID_H) return;
+      sprites[y][x].tint = color;
+    }
+
+    function getPixel(x, y) {
+      if (x < 0 || x >= GRID_W || y < 0 || y >= GRID_H) return 0;
+      return sprites[y][x].tint;
+    }
+
+    function fill(color) {
+      for (let y = 0; y < GRID_H; y++)
+        for (let x = 0; x < GRID_W; x++)
+          sprites[y][x].tint = color;
+    }
+
+    function clear() { fill(DEFAULT_COLOR); }
+
+    window.matrix = { setPixel, getPixel, fill, clear, GRID_W, GRID_H };
+
+    // ─── Resize ───────────────────────────────────────────────────────────────
+    function onResize() {
+      size = squareSize();
+      app.renderer.resize(size, size);
+      currentCell = cellSize(size);
+      const sc = dotScale(currentCell);
+      for (let y = 0; y < GRID_H; y++) {
+        for (let x = 0; x < GRID_W; x++) {
+          sprites[y][x].x = spritePos(x, currentCell);
+          sprites[y][x].y = spritePos(y, currentCell);
+          sprites[y][x].scale.set(sc);
+        }
+      }
+    }
+
+    window.addEventListener('resize', onResize);
+
+    // ─── Boot animation ───────────────────────────────────────────────────────
+    function bootDemo() {
+      const palette = [0xe63946, 0xf4a261, 0x2a9d8f, 0x457b9d, 0xe9c46a, 0x6a4c93];
+      let frame = 0;
+      const SPEED = 0.08;
+
+      app.ticker.add(() => {
+        if (frame++ > 300) { app.ticker.stop(); return; }
+        const t = frame * SPEED;
+        for (let y = 0; y < GRID_H; y++) {
+          for (let x = 0; x < GRID_W; x++) {
+            const wave = Math.sin(x * 0.3 - t) * Math.cos(y * 0.3 - t * 0.7);
+            if (wave > 0.1) {
+              const ci = Math.floor((wave - 0.1) / 0.9 * (palette.length - 1));
+              setPixel(x, y, palette[ci]);
+            } else {
+              setPixel(x, y, DEFAULT_COLOR);
+            }
+          }
+        }
+      });
+    }
+
+    function chasse() {
+      // ── Tune this to add noise: 0 = perfect scan, 0.1 = 10% chance of lying ──
+      let failProbability = 0;
+
+      const C_GREEN  = 0x00cc55;
+      const C_BLUE   = 0x0033bb;
+      const C_PLAYER = 0xffee00;
+      const C_FOUND  = 0xff4400;
+
+      const tx = Math.floor(Math.random() * GRID_W);
+      const ty = Math.floor(Math.random() * GRID_H);
+
+      let px = Math.floor(GRID_W / 2);
+      let py = Math.floor(GRID_H / 2);
+      let scanRange = 8;
+      let gameOver  = false;
+      let scanning  = false;
+
+      // Bayesian probability grid (will be normalized after each update)
+      const prob = Array.from({length: GRID_H}, () => new Float64Array(GRID_W).fill(1));
+
+      function normalize() {
+        let total = 0;
+        for (let y = 0; y < GRID_H; y++)
+          for (let x = 0; x < GRID_W; x++)
+            total += prob[y][x];
+        if (total < 1e-15) return;
+        const inv = 1 / total;
+        for (let y = 0; y < GRID_H; y++)
+          for (let x = 0; x < GRID_W; x++)
+            prob[y][x] *= inv;
+      }
+
+      function inScanRange(x, y) {
+        return Math.sqrt((x - px) ** 2 + (y - py) ** 2) <= scanRange;
+      }
+
+      // blue (0%) → green → red (100%), relative to current max probability
+      function probToColor(p, maxP) {
+        if (failProbability === 0) return p > 1e-15 ? C_GREEN : C_BLUE;
+        if (p < 1e-15 || maxP < 1e-15) return C_BLUE;
+        const t = Math.min(p / maxP, 1);
+        let r, g, b;
+        if (t < 0.5) {
+          const s = t * 2;
+          r = 0;
+          g = Math.round(s * 204);
+          b = Math.round((1 - s) * 187);
+        } else {
+          const s = (t - 0.5) * 2;
+          r = Math.round(s * 255);
+          g = Math.round((1 - s) * 204);
+          b = 0;
+        }
+        return (r << 16) | (g << 8) | b;
+      }
+
+      const C_RING = 0x556677;
+
+      function onRing(x, y) {
+        if (!inScanRange(x, y)) return false;
+        for (let dy = -1; dy <= 1; dy++)
+          for (let dx = -1; dx <= 1; dx++)
+            if ((dx !== 0 || dy !== 0) && !inScanRange(x + dx, y + dy)) return true;
+        return false;
+      }
+
+      function render() {
+        let maxP = 0;
+        if (failProbability > 0)
+          for (let y = 0; y < GRID_H; y++)
+            for (let x = 0; x < GRID_W; x++)
+              if (prob[y][x] > maxP) maxP = prob[y][x];
+
+        for (let y = 0; y < GRID_H; y++)
+          for (let x = 0; x < GRID_W; x++) {
+            if (x === px && y === py)  { setPixel(x, y, C_PLAYER); continue; }
+            if (onRing(x, y))          { setPixel(x, y, C_RING);   continue; }
+            setPixel(x, y, probToColor(prob[y][x], maxP));
+          }
+      }
+
+      function applyBayesianUpdate(result) {
+        for (let y = 0; y < GRID_H; y++) {
+          for (let x = 0; x < GRID_W; x++) {
+            const cellIn = inScanRange(x, y);
+            // P(result | treasure at cell) — symmetric for yes/no
+            prob[y][x] *= (result === cellIn) ? (1 - failProbability) : failProbability;
+          }
+        }
+        normalize();
+        render();
+      }
+
+      function doScan() {
+        scanning = true;
+        const treasureIn = inScanRange(tx, ty);
+        const result = (Math.random() < failProbability) ? !treasureIn : treasureIn;
+
+        // Flash the scan radius boundary white for 350 ms
+        for (let y = 0; y < GRID_H; y++)
+          for (let x = 0; x < GRID_W; x++)
+            if (onRing(x, y))
+              setPixel(x, y, 0xffffff);
+
+        updateHUD(result ? '🔔 NEAR' : '🌊 FAR');
+
+        setTimeout(() => {
+          applyBayesianUpdate(result);
+          scanning = false;
+        }, 350);
+      }
+
+      // ── HUD ──────────────────────────────────────────────────────────────────
+      const hud = document.createElement('div');
+      hud.style.cssText = [
+        'position:fixed', 'bottom:16px', 'left:50%', 'transform:translateX(-50%)',
+        'background:rgba(0,0,0,0.72)', 'color:#0f0', 'font:13px monospace',
+        'padding:6px 16px', 'border-radius:4px', 'pointer-events:none', 'white-space:nowrap',
+      ].join(';');
+      document.body.appendChild(hud);
+
+      function updateHUD(msg) {
+        hud.textContent = `range: ${scanRange}  |  ${msg ?? 'SPACE=scan   ±=range   ENTER=dig'}`;
+      }
+
+      // ── Init ─────────────────────────────────────────────────────────────────
+      normalize();
+      for (let y = 0; y < GRID_H; y++)
+        for (let x = 0; x < GRID_W; x++)
+          setPixel(x, y, C_GREEN);
+      setPixel(px, py, C_PLAYER);
+      updateHUD();
+
+      // ── Controls ─────────────────────────────────────────────────────────────
+      window.addEventListener('keydown', (e) => {
+        if (gameOver) return;
+
+        if (e.key === ' ') {
+          e.preventDefault();
+          if (!scanning) doScan();
+          return;
+        }
+
+        if (e.key === '+' || e.key === '=') { scanRange = Math.min(Math.max(GRID_W, GRID_H), scanRange + 1); render(); updateHUD(); return; }
+        if (e.key === '-')                  { scanRange = Math.max(1, scanRange - 1); render(); updateHUD(); return; }
+
+        const dirs = { ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1] };
+        const d = dirs[e.key];
+        if (!d) return;
+        e.preventDefault();
+
+        const ox = px, oy = py;
+        px = Math.max(0, Math.min(GRID_W - 1, px + d[0]));
+        py = Math.max(0, Math.min(GRID_H - 1, py + d[1]));
+        if (px === ox && py === oy) return;
+
+        render();
+        updateHUD();
+      });
+
+      // ── Gamepad ───────────────────────────────────────────────────────────────
+      // Standard mapping indices
+      // Buttons: 0=Cross 1=Circle 2=Square 3=Triangle 4=L1 5=R1 12=↑ 13=↓ 14=← 15=→
+      // Axes:    0=LX  1=LY
+      const STICK_DEAD = 0.4;
+      const MOVE_REPEAT_FIRST = 250; // ms before repeat starts
+      const MOVE_REPEAT_RATE  = 120; // ms between repeats
+      const TRIANGLE_HOLD_MS  = 1500;
+
+      const gpPrev     = {};  // prev[idx] = was pressed last frame
+      const moveHeld   = {};  // moveHeld[dir] = timestamp when started holding
+      const moveNext   = {};  // moveNext[dir] = when to fire next repeat
+      let   triHeldAt  = null;
+
+      function gpPressed(btn, idx) {
+        const was = gpPrev[idx] || false;
+        const now = btn.pressed;
+        gpPrev[idx] = now;
+        return now && !was;
+      }
+
+      function gpReleased(btn, idx) {
+        const was = gpPrev[idx] || false;
+        const now = btn.pressed;
+        gpPrev[idx] = now;
+        return !now && was;
+      }
+
+      function gpHeld(btn, idx) {
+        const now = btn.pressed;
+        gpPrev[idx] = now;
+        return now;
+      }
+
+      function movePlayer(dx, dy) {
+        const ox = px, oy = py;
+        px = Math.max(0, Math.min(GRID_W - 1, px + dx));
+        py = Math.max(0, Math.min(GRID_H - 1, py + dy));
+        if (px !== ox || py !== oy) { render(); updateHUD(); }
+      }
+
+      function handleDirInput(active, key, dx, dy, now) {
+        if (active) {
+          if (!(key in moveHeld)) {
+            moveHeld[key] = now;
+            moveNext[key] = now + MOVE_REPEAT_FIRST;
+            movePlayer(dx, dy);
+          } else if (now >= moveNext[key]) {
+            moveNext[key] = now + MOVE_REPEAT_RATE;
+            movePlayer(dx, dy);
+          }
+        } else {
+          delete moveHeld[key];
+          delete moveNext[key];
+        }
+      }
+
+      function pollGamepad() {
+        const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        const gp = [...pads].find(p => p && p.connected);
+        if (!gp) return;
+
+        const now = performance.now();
+        const b = gp.buttons;
+        const ax = gp.axes[0] ?? 0;
+        const ay = gp.axes[1] ?? 0;
+
+        // Triangle (3): dig on press, hold to reload
+        const triDown = b[3]?.pressed;
+        if (triDown) {
+          if (triHeldAt === null) triHeldAt = now;
+          if (!gameOver && now - triHeldAt >= TRIANGLE_HOLD_MS) {
+            location.reload();
+            return;
+          }
+        } else {
+          if (triHeldAt !== null && !gameOver) {
+            if (now - triHeldAt < TRIANGLE_HOLD_MS) {
+              if (px === tx && py === ty) animateWin();
+              else animateLose();
+            }
+          }
+          triHeldAt = null;
+        }
+        gpPrev[3] = triDown;
+
+        if (!gameOver) {
+          // Cross (0): scan
+          if (gpPressed(b[0], 0) && !scanning) doScan();
+
+          // L1 (4) / R1 (5): range
+          if (gpPressed(b[4], 4)) { scanRange = Math.max(1, scanRange - 1); render(); updateHUD(); }
+          if (gpPressed(b[5], 5)) { scanRange = Math.min(Math.max(GRID_W, GRID_H), scanRange + 1); render(); updateHUD(); }
+
+          // D-pad + left stick
+          const left  = b[14]?.pressed || ax < -STICK_DEAD;
+          const right = b[15]?.pressed || ax >  STICK_DEAD;
+          const up    = b[12]?.pressed || ay < -STICK_DEAD;
+          const down  = b[13]?.pressed || ay >  STICK_DEAD;
+
+          handleDirInput(left,  'l', -1,  0, now);
+          handleDirInput(right, 'r',  1,  0, now);
+          handleDirInput(up,    'u',  0, -1, now);
+          handleDirInput(down,  'd',  0,  1, now);
+        }
+      }
+
+      const gpLoop = setInterval(pollGamepad, 16);
+
+      // ── Win / lose animations ─────────────────────────────────────────────────
+      function animateWin() {
+        gameOver = true;
+        updateHUD('🎉 TREASURE FOUND!');
+        let frame = 0;
+        const id = setInterval(() => {
+          frame++;
+          const t = frame / 30;
+          for (let y = 0; y < GRID_H; y++) {
+            for (let x = 0; x < GRID_W; x++) {
+              const d = Math.sqrt((x - tx) ** 2 + (y - ty) ** 2);
+              const wave = Math.sin(d * 1.2 - t * 8) * Math.cos(t * 3);
+              const intensity = Math.max(0, wave) * Math.max(0, 1 - d / (GRID_W * 0.6));
+              const r = Math.round(intensity * 255);
+              const g = Math.round(intensity * 220);
+              setPixel(x, y, (r << 16) | (g << 8));
+            }
+          }
+          setPixel(tx, ty, 0xffffff);
+          if (frame > 120) clearInterval(id);
+        }, 16);
+      }
+
+      function animateLose() {
+        gameOver = true;
+        updateHUD('💀 WRONG SPOT — GAME OVER');
+        // Reveal treasure position briefly, then do a red flash
+        setPixel(tx, ty, 0xff4400);
+        let frame = 0;
+        const id = setInterval(() => {
+          frame++;
+          const intensity = Math.max(0, 1 - frame / 60);
+          const shade = Math.round(intensity * 160);
+          for (let y = 0; y < GRID_H; y++)
+            for (let x = 0; x < GRID_W; x++)
+              setPixel(x, y, (shade << 16));
+          setPixel(tx, ty, 0xff4400);  // keep treasure visible
+          if (frame > 60) clearInterval(id);
+        }, 16);
+      }
+
+      // ── Dig (Enter or X) ─────────────────────────────────────────────────────
+      window.addEventListener('keydown', (e) => {
+        if (gameOver) return;
+        if (e.key !== 'Enter' && e.key !== 'x' && e.key !== 'X') return;
+        e.preventDefault();
+        if (px === tx && py === ty) animateWin();
+        else animateLose();
+      });
+    }
+
+    chasse();
+  </script>
+</body>
+</html>
